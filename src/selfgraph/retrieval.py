@@ -2489,17 +2489,25 @@ def _steps(relations: list[Relation], node: str, direction: str, types: frozense
             yield rel, rel.from_entity, "in"
 
 
-async def _endpoint(graph: SelfGraph, ns: str, eid: str) -> Entity:
+async def _endpoint(graph: SelfGraph, ns: str, eid: str, as_of: AsOf | None = None) -> Entity:
     """Read the entity a walk starts or ends at.
 
     @param graph (SelfGraph): the open graph.
     @param ns (str): the namespace to read.
     @param eid (str): the canonical entity id.
-    @return (Entity): the entity; raises NotFoundError when it does not exist.
+    @param as_of (AsOf | None): the point in time to read the graph at, or None for now.
+    @return (Entity): the entity; raises NotFoundError when it does not exist or was not visible at the cutoff.
     """
     entity = await _ops.get_entity(graph.store, ns, eid)
     if entity is None:
         raise await _ops.missing_entity(graph.store, ns, eid)
+    asked = _ops.explicit(as_of)
+    if asked is not None:
+        if asked.window is None:
+            if eid not in await _visible_ids(graph, [entity], asked):
+                raise await _ops.missing_entity(graph.store, ns, eid)
+        elif asked.known is not None and not _ops._known_by(entity.created_at, asked.known):
+            raise await _ops.missing_entity(graph.store, ns, eid)
     return entity
 
 
@@ -2622,7 +2630,7 @@ async def neighbors(
     @return (NeighborsResult): the start, each entity reached with its distance, the relations walked among them,
         and whether limit cut the list; raises NotFoundError when the start does not exist.
     """
-    start = await _endpoint(graph, graph.namespace, entity_id)
+    start = await _endpoint(graph, graph.namespace, entity_id, as_of)
     entities, dist, walked, _, truncated = await _walk(graph, [start], depth, direction, types, limit, as_of)
     return NeighborsResult(
         start=entities[0],
@@ -2782,8 +2790,8 @@ async def find_path(
         not exist.
     """
     ns = graph.namespace
-    start = await _endpoint(graph, ns, from_id)
-    end = await _endpoint(graph, ns, to_id)
+    start = await _endpoint(graph, ns, from_id, as_of)
+    end = await _endpoint(graph, ns, to_id, as_of)
     steps = await _shortest(graph, ns, start.id, end.id, max_depth, direction, types, as_of)
     known = {start.id: start, end.id: end}
     await _load(graph, ns, known, [eid for _, _, eid in steps or ()])

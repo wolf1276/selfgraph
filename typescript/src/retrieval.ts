@@ -2927,11 +2927,25 @@ function* steps(
  * @param store (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace to read.
  * @param eid (string): the canonical entity id.
- * @return (Entity): the entity; throws NotFoundError when it does not exist.
+ * @param asOf (AsOf | null): the point in time to read the graph at, or null for now.
+ * @return (Entity): the entity; throws NotFoundError when it does not exist or was not visible at the cutoff.
  */
-async function endpoint(store: GraphPrimitives, ns: string, eid: string): Promise<Entity> {
+async function endpoint(
+  store: GraphPrimitives,
+  ns: string,
+  eid: string,
+  asOf: ops.AsOf | null = null,
+): Promise<Entity> {
   const entity = await ops.getEntity(store, ns, eid);
   if (entity === null) throw await ops.missingEntity(store, ns, eid);
+  const asked = ops.explicit(asOf);
+  if (asked !== null) {
+    if (!asked.window) {
+      if (!(await visibleIds(store, ns, [entity], asked)).has(eid)) throw await ops.missingEntity(store, ns, eid);
+    } else if (asked.known !== null && !ops.knownBy(entity.created_at, asked.known)) {
+      throw await ops.missingEntity(store, ns, eid);
+    }
+  }
   return entity;
 }
 
@@ -3084,7 +3098,7 @@ export async function listNeighbors(
   return flagsPartial(() =>
     graph.read(async (store, ns) => {
       const asOf = await readAtCommit(store, ns, given, options);
-      const start = await endpoint(store, ns, eid);
+      const start = await endpoint(store, ns, eid, asOf);
       const { entities, dist, walked, truncated } = await walk(
         store,
         ns,
@@ -3387,8 +3401,8 @@ export async function findPath(
   return flagsPartial<PathResult>(() =>
     graph.read(async (store, ns) => {
       const asOf = await ops.readAt(store, ns, given);
-      const start = await endpoint(store, ns, source);
-      const end = await endpoint(store, ns, target);
+      const start = await endpoint(store, ns, source, asOf);
+      const end = await endpoint(store, ns, target, asOf);
       const path = await shortest(store, ns, start.id, end.id, maxDepth, direction, types, asOf);
       const known = new Map([
         [start.id, start],
